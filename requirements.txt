@@ -1,0 +1,9 @@
+opencv-python>=4.8,<5
+numpy
+pyautogui
+pyyaml
+pytest
+ruff
+matplotlib
+# Paketi düzenlenebilir kur: `python -m handctrl` her dizinden çalışır.
+-e .
