@@ -16,7 +16,7 @@ from handctrl.contour import find_hand_contour
 from handctrl.controller import CLICK_ACTIONS, Controller
 from handctrl.features import extract_features
 from handctrl.gestures import GestureFilter, classify
-from handctrl.landmarks import LandmarkPipeline
+from handctrl.landmarks import PALM_POINTS, LandmarkPipeline
 from handctrl.morphology import clean_mask
 from handctrl.preprocess import apply_roi, preprocess
 from handctrl.segmentation import segment
@@ -122,7 +122,7 @@ def run(
         window, votes = cfg.landmark.window, cfg.landmark.min_votes
     else:
         window, votes = cfg.gestures.window, cfg.gestures.min_votes
-    source = FrameSource(c.source, c.width, c.height, c.mirror)
+    source = FrameSource(c.source, c.width, c.height, c.mirror, c.fps, c.threaded)
     hist = None
     if calibrate:
         hist = calibrate_interactive(source, cfg)
@@ -134,8 +134,10 @@ def run(
 
     if not landmark:
         pipeline = Pipeline(cfg, hist)
-    gfilter = GestureFilter(window, votes)
+    gfilter = GestureFilter(window, votes, cfg.landmark.confirm_ms if landmark else None)
     controller = Controller(cfg.controller)
+    if source.is_live:  # video dosyasında gerçek zamanlı imleç gerekmez
+        controller.start_motor(cfg.controller.motor_hz, cfg.controller.motor_gain)
     tracker = CursorTracker(cfg.tracking, (c.width, c.height), controller.screen_size)
     fps = FPSCounter()
     figures = resolve_path(cfg.visualize.figures_dir)
@@ -158,18 +160,28 @@ def run(
             click_at = None
             left_point = any(e.type is EventType.END and e.gesture is Gesture.POINT for e in events)
             if left_point and any(
-                e.type is EventType.START and controller.action_for(e.gesture) in CLICK_ACTIONS
+                e.type is EventType.START
+                and controller.action_for(e.gesture) in (*CLICK_ACTIONS, "press")
                 for e in events
             ):
                 click_at = tracker.rewind(now - cfg.tracking.click_rewind_ms / 1000)
+            for e in events:  # canlı ayar için: geçişler ve o anki çimdik oranı
+                if e.type is EventType.START:
+                    pinch = f" cimdik={result.pinch:.2f}" if result.pinch is not None else ""
+                    print(f"[{now:9.2f}] {e.gesture.value}{pinch}", flush=True)
             f = result.features
             cursor = None
             if landmark:
-                # Tek çapa: POINT'te ve çimdikte (sürükleme) aynı boğum izlenir. Ham etiket
-                # kararlı etiketten farklıysa el geçiş hâlindedir, imleç dondurulur.
-                if result.pointer is not None and raw is gfilter.current:
-                    if controller.action_for(raw) in ("move", "press"):
-                        cursor = tracker.update(result.pointer, "tip", now)
+                # Tek çapa: POINT'te ve çimdikte (sürükleme) aynı boğum izlenir. Boğum çimdikte
+                # kaymadığı için çimdiğe geçerken imleç dondurulmaz (yüksek çimdik eşiğinde
+                # ham PINCH kareleri sıktır, dondurmak takılma yapıyordu). Yalnızca tık
+                # hareketlerine (ör. sağ tık) geçerken dondurulur.
+                stable_act = controller.action_for(gfilter.current)
+                to_click = (
+                    raw is not gfilter.current and controller.action_for(raw) in CLICK_ACTIONS
+                )
+                if result.pointer is not None and stable_act in ("move", "press") and not to_click:
+                    cursor = tracker.update(result.pointer, "tip", now)
             elif f is not None:
                 if gfilter.current is Gesture.POINT:
                     if raw is Gesture.POINT:  # el başka harekete dönüyorsa imleci dondur
@@ -177,7 +189,19 @@ def run(
                 else:
                     cursor = tracker.update(f.centroid, "centroid", now)
             tip_y = f.fingertip[1] if f else None
-            controller.step(gfilter.current, events, cursor, tip_y, now, click_at)
+            if landmark and result.landmarks is not None and cfg.landmark.scroll_anchor == "palm":
+                tip_y = float(result.landmarks[PALM_POINTS, 1].mean())  # bilek/avuç hareketi
+            # Avuç savurma: ham etiket de sayılır (hızlı harekette kararlı etiket geç kalır)
+            swiping = "swipe" in (
+                controller.action_for(raw),
+                controller.action_for(gfilter.current),
+            )
+            hand_x = float(f.centroid[0]) if f and swiping else None
+            controller.step(gfilter.current, events, cursor, tip_y, now, click_at, hand_x)
+            if controller.just_reset:  # denetleyici kendini sıfırladı; izleyici de başa dönsün
+                tracker.reset()
+                if landmark:
+                    pipeline.pinched = pipeline.pinky_pinched = False
             ms = (time.perf_counter() - t0) * 1000
 
             lines = _status_lines(result, raw, gfilter.current, fps.tick(), ms, controller)
@@ -209,6 +233,7 @@ def run(
                 print("Arka plan modeli sıfırlandı.")
             frame_no += 1
     finally:
+        controller.stop_motor()
         controller.release()
         source.release()
         if landmark:

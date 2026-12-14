@@ -23,6 +23,7 @@ class Gesture(str, Enum):
     THREE = "THREE"
     PALM = "PALM"
     PINCH = "PINCH"  # başparmak + işaret ucu birleşik; yalnızca landmark modunda
+    PINCH_PINKY = "PINCH_PINKY"  # başparmak + serçe ucu (sağ tık); yalnızca landmark modunda
 
 
 class EventType(str, Enum):

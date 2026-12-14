@@ -12,6 +12,10 @@ capture:
   width: 640
   height: 480
   mirror: true         # ayna görüntü: el sağa gidince imleç de sağa gider
+  fps: 30              # kameradan istenen FPS (0: sürücü varsayılanı)
+  # Kare okuma (~17 ms bekleme) ayrı iş parçacığında: el modeli ile paralel çalışır.
+  # Sıralı okuma+işleme döngüyü 27 FPS'te tutuyordu (MacBook ölçümü, 2026-12-14).
+  threaded: true
 
 preprocess:
   blur: gaussian       # gaussian | median | none
@@ -113,11 +117,45 @@ controller:
   click_cooldown_ms: 400
   drag_hold_ms: 800           # işletim sistemi çift tık süresinden (~500 ms) uzun
   scroll_step_px: 8           # parmak ucu bu kadar dikey hareket edince bir kaydırma
-  scroll_amount: 120          # Windows'ta 120 = bir tekerlek çentiği
+  # true: el aşağı → sayfa yukarı, el yukarı → sayfa aşağı (kullanıcı tercihi, 2026-12-14;
+  # sayfayı tutup çekme hissi, trackpad'deki doğal kaydırma gibi)
+  scroll_invert: true
+  scroll_amount: 120          # Windows'ta 120 = bir tekerlek çentiği; macOS'ta macmouse ~30 px'e çevirir
   # press eylemi: imleç bu kadar ekran pikselinden az oynarsa yerinde tutulur; çimdik
   # sırasındaki küçük kayma tıkı sürüklemeye çevirmesin.
   press_slop_px: 15
-  # Hareket → eylem. Eylemler: move, press, click_drag, scroll, right_click, none, key:<tuş>
+  # İmleç motoru: kamera ~30 Hz'de hedef verir, ayrı iş parçacığı imleci motor_hz'de hedefe
+  # motor_gain oranında yaklaştırır (zaman sabiti ≈ 1/(hz·gain) ≈ 24 ms). Kare başına tek
+  # sıçrama yerine akıcı hareket (kullanıcı geri bildirimi: "mouse takılarak gidiyor").
+  # 0: motor kapalı, her karede doğrudan taşınır.
+  motor_hz: 120
+  motor_gain: 0.35
+  # reset eylemi bu kadar kesintisiz tutulunca çalışır: anlık yanlış FIST sıfırlamasın.
+  reset_hold_ms: 300
+  # swipe eylemi (trackpad'deki üç parmak kaydırma gibi): avuç merkezi swipe_window_ms
+  # içinde swipe_px kamera pikselinden fazla yatay giderse tek bir geçiş tetiklenir.
+  # 90 px ≈ 640 px karenin %14'ü: yavaş imleç gezinmesi değil, belirgin bir savurma.
+  swipe_px: 90
+  swipe_window_ms: 500         # 400'den: el birkaç kare kaybolsa da iz pencerede kalsın
+  swipe_cooldown_ms: 700      # tek savurma iki geçiş yapmasın
+  # Geçişten sonra ters yöndeki geçiş bu kadar engellenir: eli geri getirmek geri geçiş
+  # yapmasın (kayıtta ctrl+left'in hemen ardından ctrl+right geliyordu).
+  swipe_reverse_block_ms: 1200
+  # Trackpad yönü: içerik eli izler, el sola → sağdaki masaüstü. Kısayol işletim sistemine
+  # göre (sys.platform) seçilir:
+  #   darwin: Ctrl+ok (Sistem Ayarları → Klavye → Kısayollar → Mission Control, varsayılan açık)
+  #   win32 : Ctrl+Win+ok (Windows 10/11 sanal masaüstü geçişi)
+  #   linux : Ctrl+Alt+ok (GNOME/KDE'de yaygın; masaüstü ortamına göre değişebilir)
+  swipe_left_keys:
+    darwin: [ctrl, right]
+    win32: [ctrl, win, right]
+    linux: [ctrl, alt, right]
+  swipe_right_keys:
+    darwin: [ctrl, left]
+    win32: [ctrl, win, left]
+    linux: [ctrl, alt, left]
+  # Hareket → eylem. Eylemler: move, press, click_drag, scroll, right_click, swipe, reset,
+  # none, key:<tuş>
   actions:
     POINT: move
     FIST: click_drag
@@ -130,33 +168,70 @@ landmark:                     # yalnızca tracker: landmark iken
   model_file: models/hand_landmarker.task
   min_detection_confidence: 0.6
   min_presence_confidence: 0.6
-  min_tracking_confidence: 0.6
+  # 0.6'dan 0.5'e: hızlı avuç savurmada bulanık karelerde el takibi kopuyordu.
+  min_tracking_confidence: 0.5
   finger_extended_deg: 145    # orta eklem açısı bundan büyükse parmak açık (düz parmak ~175)
   # Başparmak-işaret ucu uzaklığı / avuç boyu. Giriş < çıkış (histerezis): sürüklerken kopmaz.
-  # 0.35/0.50'den düşürüldü: gevşek duran bir elin fotoğrafı 0.29 ile çimdik sayılıyordu.
-  pinch_enter: 0.25
-  pinch_exit: 0.40
+  # 0.25/0.40'tan yükseltildi (kullanıcı isteği, 2026-12-14): 0.25 için parmaklar fazla
+  # sıkılmalıydı, oran eşik çevresinde titreyip tıkı kaçırıyordu. Çıkış girişten 0.15 yüksek.
+  pinch_enter: 0.45
+  pinch_exit: 0.60
   pinch_min_reach: 1.1        # yumrukta başparmak işarete değer; işaret kıvrıksa çimdik sayma
-  # Model, ten maskesinden kararlıdır; 5/4 yerine 4/3 oylama tık gecikmesini ~100 ms'ye indirir.
-  window: 4
-  min_votes: 3
+  # Basılı tutarken işaret kıvrılabilir; 1.1 burada da uygulanınca çimdik NONE/FIST'e düşüyor,
+  # tuş bırakılıp imleç donuyordu (kullanıcı: "basılı tutarken donma"). Yumruk ~0.8.
+  pinch_hold_min_reach: 0.9
+  # Yumruk yalnızca işaret ucu avuca katlanmışsa (uzanım < bu). Canlı kayıtta işaret ederken
+  # sık sık FIST algılanıyordu (POINT→FIST→POINT, 0.2 s içinde): imleç donuyor, sıfırlama
+  # tetikleniyordu. Bükük ama dışarıdaki işaret parmağı POINT sayılır.
+  fist_max_reach: 1.0
+  # Sağ tık çimdiği: başparmak + serçe ucu. Kullanıcının "yüzük çimdiği" pozu ölçüldü
+  # (2026-12-14, 117 kare): başparmak-serçe ucu oranı 0.14, yüzük ucu 0.70, işaret 0.73;
+  # serçe uzanımı 1.19. Yani model başparmağı serçe ucunda görüyor; yüzük tanımı hiç
+  # tetiklenmiyordu. Başparmak-işaret oranı başparmak-serçe oranından en az bu kadar büyük
+  # olmalı (sol tık çimdiği yolunda sağ tık olmasın; ölçülen fark 0.59).
+  pinch_pinky_margin: 0.25
+  # Serçe başparmağa doğru kıvrılır (ölçülen uzanım 1.19); yumrukta ~0.8.
+  pinch_pinky_min_reach: 1.0
+  # Model, ten maskesinden kararlıdır. 4/3'ten 3/2'ye: 30 FPS'te çimdik ~70 ms'de basar
+  # (kullanıcı geri bildirimi: tık gecikmeli). Tek karelik hata yine de durumu değiştiremez.
+  window: 3
+  min_votes: 2
+  # Bu hareketler çoğunluğu bu kadar ms korumadan aktif olmaz; beklerken etiket eskisinde
+  # kalır. Canlı kayıtta geçiş karelerinde (POINT↔TWO, PALM↔THREE) istemsiz eylemler oluyordu.
+  # FIST 250: kaydırma; el kapanıp açılırken anlık yumruk kaydırma başlatmasın.
+  # PINCH_PINKY 150: sağ tık; başparmak geçerken anlık temas tıklamasın.
+  confirm_ms: {TWO: 250, THREE: 400, FIST: 250, PINCH_PINKY: 150}
+  # Kaydırmayı süren nokta. palm: avuç merkezi (bilek + işaret/orta/serçe kökleri), el
+  # bilekten yukarı/aşağı hareket ettirilir. tip: işaret ucu (eski; parmak titremesi
+  # kaydırmaya geçiyordu). Kullanıcı tercihi: bilek hareketi (2026-12-14).
+  scroll_anchor: palm
   tracking:
-    # Yüz ve kol sorun olmadığı için karenin ortası kullanılır: iki elle de çalışır ve
-    # 1 kamera pikseli daha az ekran pikseline denk gelir (daha hassas imleç).
-    active_rect: [0.2, 0.25, 0.8, 0.8]
+    # Yüz ve kol sorun olmadığı için karenin ortası kullanılır: iki elle de çalışır.
+    # [0.2,0.25,0.8,0.8]'ten büyütüldü (kullanıcı isteği, 2026-12-14): el daha geniş alanda
+    # dolaşır, imleç daha hassas (1440 pt ekranda 1 kamera px ≈ 3.75 yerine ≈ 2.8 ekran px).
+    # Üstte pay bırakılır: imleç işaret kökünü izler, parmaklar kökün üstünde kadraj dışına
+    # çıkmasın.
+    active_rect: [0.1, 0.15, 0.9, 0.9]
     min_cutoff: 1.2
     beta: 0.03
     d_cutoff: 1.0
     dead_zone_px: 1.0         # eklem noktaları piksel altı hassas; 3 px gereksiz kabaydı
     screen_margin_px: 2
-    click_rewind_ms: 0        # imleç çimdikte kaymayan boğumu izler, geri sarma gerekmez
+    # Çimdiğe kapanırken boğum da biraz kayar ve imleç dondurulmaz: basış bu kadar önceki
+    # imleç konumunda yapılır (2/3 oylama ≈ 70 ms + kapanma hareketi).
+    click_rewind_ms: 150
   actions:
     POINT: move
     PINCH: press              # birleştir = bas, ayır = bırak (tık, çift tık ve sürükleme)
-    TWO: scroll
-    THREE: right_click
-    PALM: none
-    FIST: none                # dinlenme pozu; yanlışlıkla tıklamasın
+    # Sağ tık: başparmak + serçe çimdiği (kullanıcının "yüzük" pozu ölçümde serçe çıktı,
+    # 2026-12-14). Önce THREE, sonra orta çimdikti; komşu pozlarla karışıyorlardı.
+    PINCH_PINKY: right_click
+    # Kaydırma: yumruk + bilekten yukarı/aşağı (kullanıcı isteği; önce TWO idi). Yumruk
+    # önceden "reset" idi; basılı tuş zaten çimdik ayrılınca bırakılır.
+    FIST: scroll
+    TWO: none
+    THREE: none
+    PALM: swipe               # açık avuçla sağa/sola savur: masaüstü geçişi
     NONE: none
 
 visualize:

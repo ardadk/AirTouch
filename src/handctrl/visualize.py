@@ -60,7 +60,8 @@ def draw_overlay(result: FrameResult, lines: list[str] | None = None) -> np.ndar
         for p in pts:
             cv2.circle(img, (int(p[0]), int(p[1])), 3, WHITE, -1)
         if result.pointer is not None:  # imleci süren nokta; çimdikte kırmızı
-            color = RED if result.gesture is Gesture.PINCH else YELLOW
+            pinch = result.gesture in (Gesture.PINCH, Gesture.PINCH_PINKY)
+            color = RED if pinch else YELLOW
             cv2.circle(img, (int(result.pointer[0]), int(result.pointer[1])), 9, color, -1)
     if lines:
         put_lines(img, lines)

@@ -21,6 +21,8 @@ class CaptureConfig:
     width: int
     height: int
     mirror: bool
+    fps: float
+    threaded: bool
 
 
 @dataclass
@@ -122,7 +124,17 @@ class ControllerConfig:
     drag_hold_ms: float
     scroll_step_px: float
     scroll_amount: int
+    scroll_invert: bool
     press_slop_px: float
+    motor_hz: float
+    motor_gain: float
+    reset_hold_ms: float
+    swipe_px: float
+    swipe_window_ms: float
+    swipe_cooldown_ms: float
+    swipe_reverse_block_ms: float
+    swipe_left_keys: dict[str, list[str]]  # sys.platform → tuşlar
+    swipe_right_keys: dict[str, list[str]]
     actions: dict[str, str]
 
 
@@ -143,8 +155,14 @@ class LandmarkConfig:
     pinch_enter: float
     pinch_exit: float
     pinch_min_reach: float
+    pinch_hold_min_reach: float
+    fist_max_reach: float
+    pinch_pinky_margin: float
+    pinch_pinky_min_reach: float
     window: int
     min_votes: int
+    confirm_ms: dict[str, float]
+    scroll_anchor: str
     tracking: TrackingConfig
     actions: dict[str, str]
 

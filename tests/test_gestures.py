@@ -1,5 +1,9 @@
 """Hareket sınıflandırma, durum makinesi, imleç izleme ve kontrolcü testleri."""
 
+import threading
+import time
+
+import cv2
 import numpy as np
 import pytest
 
@@ -130,6 +134,7 @@ def test_three_right_click(cfg):
 
 
 def test_two_scrolls_with_finger_motion(cfg):
+    cfg.controller.scroll_invert = False  # yön mekaniği; ters yön landmark testinde
     ctrl, b = make_ctrl(cfg)
     ys = [200.0] * 5 + [200.0 - 4 * i for i in range(1, 11)]  # parmak 40 px yukarı
     drive(ctrl, [G.TWO] * 15, tip_ys=ys)
@@ -233,3 +238,83 @@ def test_click_at_given_position(cfg):
         evs = f.update(G.FIST, i * 0.05)
         ctrl.step(f.current, evs, (500, 500), 200.0, i * 0.05, click_at=(123, 456))
     assert ("click", 123, 456) in b.calls
+
+
+def test_motor_converges_smoothly_between_frames():
+    from handctrl.controller import CursorMotor
+
+    moves = []
+    m = CursorMotor(lambda x, y: moves.append((x, y)), hz=200, gain=0.35)
+    try:
+        m.set_target((0, 0))
+        m.snap()
+        m.set_target((100, 0))  # tek kamera karesinde 100 px'lik sıçrama
+        deadline = time.monotonic() + 1.0
+        while (not moves or moves[-1] != (100, 0)) and time.monotonic() < deadline:
+            time.sleep(0.01)
+    finally:
+        m.stop()
+    xs = [x for x, _ in moves]
+    assert xs[-1] == 100
+    assert len(xs) >= 5  # tek sıçrama değil, ara konumlar
+    assert all(a <= b for a, b in zip(xs, xs[1:], strict=False))  # hedefi aşmaz, geri dönmez
+
+
+def test_controller_with_motor_routes_moves_through_thread(cfg):
+    ctrl, b = make_ctrl(cfg)
+    ctrl.start_motor(200, 0.5)
+    try:
+        f = GestureFilter(5, 4)
+        for i in range(6):
+            evs = f.update(G.POINT, i * 0.05)
+            ctrl.step(f.current, evs, (300, 200), 200.0, i * 0.05)
+        deadline = time.monotonic() + 1.0
+        while ("moveTo", 300, 200) not in b.calls and time.monotonic() < deadline:
+            time.sleep(0.01)
+    finally:
+        ctrl.stop_motor()
+    assert ("moveTo", 300, 200) in b.calls
+
+
+def test_threaded_capture_reads_every_frame_once(tmp_path):
+    from handctrl.capture import FrameSource
+
+    path = str(tmp_path / "v.avi")
+    w = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"MJPG"), 30, (64, 48))
+    for i in range(10):
+        w.write(np.full((48, 64, 3), i * 20, np.uint8))
+    w.release()
+    src = FrameSource(path, 64, 48, mirror=False)
+    src.is_live = True  # video dosyasında thread'li okumayı da sınamak için
+    src._running = True
+    src._thread = threading.Thread(target=src._grab, daemon=True)
+    src._thread.start()
+    frames = []
+    while (f := src.read()) is not None:
+        frames.append(int(f.mean()))
+    src.release()
+    assert 1 <= len(frames) <= 10
+    assert frames == sorted(frames)  # aynı kare iki kez dönmez, sıra bozulmaz
+
+
+def test_confirm_delays_flicker_but_keeps_current():
+    f = GestureFilter(3, 2, {"TWO": 250})
+    for i in range(5):
+        f.update(G.POINT, i / 30)
+    # orta parmak 4 kare (~130 ms) titriyor: TWO aktif olmaz, POINT sürer
+    evs = []
+    for i in range(5, 9):
+        evs += f.update(G.TWO, i / 30)
+    assert f.current is G.POINT and all(e.gesture is G.POINT for e in evs)
+    for i in range(9, 12):
+        f.update(G.POINT, i / 30)
+    for i in range(12, 24):  # 400 ms gerçek TWO
+        f.update(G.TWO, i / 30)
+    assert f.current is G.TWO
+
+
+def test_confirm_does_not_delay_other_gestures():
+    f = GestureFilter(3, 2, {"TWO": 250})
+    f.update(G.PINCH, 0.0)
+    f.update(G.PINCH, 0.033)
+    assert f.current is G.PINCH

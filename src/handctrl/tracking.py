@@ -96,6 +96,14 @@ class CursorTracker:
             self.history.append((now, self.pos.copy()))
         return self.current()
 
+    def reset(self) -> None:
+        """Filtre ve geçmişi siler: sonraki nokta mutlak eşlemeyle, gecikmesiz başlar."""
+        self.filter = OneEuroFilter(self.cfg.min_cutoff, self.cfg.beta, self.cfg.d_cutoff)
+        self.cam = None
+        self.anchor = "tip"
+        self.offset = np.zeros(2)
+        self.history.clear()
+
     def current(self) -> Point | None:
         return None if self.pos is None else (int(round(self.pos[0])), int(round(self.pos[1])))
 

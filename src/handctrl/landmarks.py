@@ -23,8 +23,10 @@ MODEL_URL = (
     "float16/1/hand_landmarker.task"
 )
 # MediaPipe eklem indeksleri
-WRIST, THUMB_TIP, INDEX_MCP, INDEX_TIP, MIDDLE_MCP = 0, 4, 5, 8, 9
+WRIST, THUMB_TIP, INDEX_MCP, INDEX_TIP, MIDDLE_MCP, MIDDLE_TIP = 0, 4, 5, 8, 9, 12
+PINKY_MCP, PINKY_TIP = 17, 20
 FINGERS = ((5, 6, 8), (9, 10, 12), (13, 14, 16), (17, 18, 20))  # (kök, orta eklem, uç)
+PALM_POINTS = [WRIST, INDEX_MCP, MIDDLE_MCP, 17]  # avuç merkezi: parmak kıpırtısından bağımsız
 PATTERNS = {
     (True, False, False, False): Gesture.POINT,
     (True, True, False, False): Gesture.TWO,
@@ -42,28 +44,67 @@ def extended_fingers(pts: np.ndarray, min_angle: float) -> tuple[bool, ...]:
     return tuple(angle_deg(pts[m], pts[k], pts[t]) >= min_angle for k, m, t in FINGERS)
 
 
-def pinch_ratio(pts: np.ndarray) -> float:
-    """Başparmak ucu - işaret ucu uzaklığı / avuç boyu (kameraya uzaklıktan bağımsız)."""
+def pinch_ratio(pts: np.ndarray, tip: int = INDEX_TIP) -> float:
+    """Başparmak ucu - parmak ucu uzaklığı / avuç boyu (kameraya uzaklıktan bağımsız)."""
     palm = float(np.linalg.norm(pts[MIDDLE_MCP] - pts[WRIST]))
-    return float(np.linalg.norm(pts[THUMB_TIP] - pts[INDEX_TIP])) / max(palm, 1e-6)
+    return float(np.linalg.norm(pts[THUMB_TIP] - pts[tip])) / max(palm, 1e-6)
+
+
+def finger_reach(pts: np.ndarray, root: int, tip: int) -> float:
+    """Parmak ucunun bileğe uzaklığı / kökünün bileğe uzaklığı; yumrukta ~1'in altına iner."""
+    r = float(np.linalg.norm(pts[root] - pts[WRIST]))
+    return float(np.linalg.norm(pts[tip] - pts[WRIST])) / max(r, 1e-6)
 
 
 def index_reach(pts: np.ndarray) -> float:
-    """İşaret ucunun bileğe uzaklığı / kökünün bileğe uzaklığı; yumrukta ~1'in altına iner."""
-    root = float(np.linalg.norm(pts[INDEX_MCP] - pts[WRIST]))
-    return float(np.linalg.norm(pts[INDEX_TIP] - pts[WRIST])) / max(root, 1e-6)
+    """İşaret parmağının uzanımı (bkz. `finger_reach`)."""
+    return finger_reach(pts, INDEX_MCP, INDEX_TIP)
 
 
-def classify_landmarks(pts: np.ndarray, cfg: LandmarkConfig, pinched: bool = False) -> Gesture:
+def _pinch(
+    pts: np.ndarray, cfg: LandmarkConfig, root: int, tip: int, held: bool, min_reach: float
+) -> bool:
+    """Başparmak bu parmağa değiyor mu; basılıyken eşikler gevşer (histerezis)."""
+    limit = cfg.pinch_exit if held else cfg.pinch_enter
+    reach = cfg.pinch_hold_min_reach if held else min_reach
+    return pinch_ratio(pts, tip) < limit and finger_reach(pts, root, tip) > reach
+
+
+def classify_landmarks(
+    pts: np.ndarray, cfg: LandmarkConfig, pinched: bool = False, pinky_pinched: bool = False
+) -> Gesture:
     """21 eklem noktasından (21, 3) ham hareket etiketi.
 
-    `pinched`: önceki karede çimdik vardı; bırakma eşiği daha yüksektir (histerezis), böylece
-    sürüklerken tuş istemeden bırakılmaz. Tabloda olmayan şekiller NONE sayılır.
+    `pinched` / `pinky_pinched`: önceki karede işaret / serçe çimdiği vardı; bırakma eşiği
+    daha yüksektir (histerezis), böylece sürüklerken tuş istemeden bırakılmaz. Basılı tutarken
+    parmak kıvrılabilir: uzanım eşiği de gevşer (`pinch_hold_min_reach`). Basılı çimdiği
+    öteki bölemez. Tabloda olmayan şekiller NONE sayılır.
     """
-    limit = cfg.pinch_exit if pinched else cfg.pinch_enter
-    if pinch_ratio(pts) < limit and index_reach(pts) > cfg.pinch_min_reach:
-        return Gesture.PINCH
-    return PATTERNS.get(extended_fingers(pts, cfg.finger_extended_deg), Gesture.NONE)
+    if pinched or pinky_pinched:  # basılı çimdik sürüyor mu
+        if pinched and _pinch(pts, cfg, INDEX_MCP, INDEX_TIP, True, 0):
+            return Gesture.PINCH
+        if pinky_pinched and _pinch(pts, cfg, PINKY_MCP, PINKY_TIP, True, 0):
+            return Gesture.PINCH_PINKY
+    else:
+        ri, rm = pinch_ratio(pts, INDEX_TIP), pinch_ratio(pts, MIDDLE_TIP)
+        rp = pinch_ratio(pts, PINKY_TIP)
+        if ri <= min(rm, rp):
+            if _pinch(pts, cfg, INDEX_MCP, INDEX_TIP, False, cfg.pinch_min_reach):
+                return Gesture.PINCH
+        # Serçe çimdiği (sağ tık): başparmak serçeye ortadan da yakın ve işaretten belirgin
+        # biçimde yakın olmalı (sol tık çimdiği yolunda tetiklenmesin).
+        elif (
+            rp <= rm
+            and ri - rp >= cfg.pinch_pinky_margin
+            and _pinch(pts, cfg, PINKY_MCP, PINKY_TIP, False, cfg.pinch_pinky_min_reach)
+        ):
+            return Gesture.PINCH_PINKY
+    g = PATTERNS.get(extended_fingers(pts, cfg.finger_extended_deg), Gesture.NONE)
+    # Kameraya doğru işaret ederken orta eklem açısı eşiğin altına düşebilir; ucu hâlâ
+    # dışarıdaysa bu bükük bir işaret parmağıdır, yumruk değil (yumrukta uç avuca katlanır).
+    if g is Gesture.FIST and index_reach(pts) > cfg.fist_max_reach:
+        return Gesture.POINT
+    return g
 
 
 class LandmarkPipeline:
@@ -93,6 +134,7 @@ class LandmarkPipeline:
         self.detector = vision.HandLandmarker.create_from_options(options)
         self.last_ts = 0
         self.pinched = False
+        self.pinky_pinched = False
 
     def process(self, frame: np.ndarray) -> FrameResult:
         t0 = time.perf_counter()
@@ -110,11 +152,11 @@ class LandmarkPipeline:
         if res.hand_landmarks:
             pts = np.array([(p.x * w, p.y * h) for p in res.hand_landmarks[0]])
             world = np.array([(p.x, p.y, p.z) for p in res.hand_world_landmarks[0]])
-            out.gesture = classify_landmarks(world, self.cfg, self.pinched)
+            out.gesture = classify_landmarks(world, self.cfg, self.pinched, self.pinky_pinched)
             out.landmarks = pts
             # İmleç parmak ucunu değil işaret kökünü izler: çimdikte uç kayar, kök kaymaz.
             out.pointer = (float(pts[INDEX_MCP][0]), float(pts[INDEX_MCP][1]))
-            center = pts[[WRIST, INDEX_MCP, MIDDLE_MCP, 17]].mean(axis=0)
+            center = pts[PALM_POINTS].mean(axis=0)
             out.features = HandFeatures(
                 finger_count=sum(extended_fingers(world, self.cfg.finger_extended_deg)),
                 fingertip=(int(pts[INDEX_TIP][0]), int(pts[INDEX_TIP][1])),
@@ -126,6 +168,7 @@ class LandmarkPipeline:
             )
             out.pinch = pinch_ratio(world)
         self.pinched = out.gesture is Gesture.PINCH
+        self.pinky_pinched = out.gesture is Gesture.PINCH_PINKY
         out.timings_ms["el_modeli"] = (time.perf_counter() - t0) * 1000
         out.steps = {"girdi": frame, "sonuc": draw_overlay(out)}
         return out

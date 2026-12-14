@@ -27,19 +27,38 @@ class GestureFilter:
     Durum makinesi: aktif hareket değişince önce eskisi için GESTURE_END, sonra yenisi için
     GESTURE_START; değişmezse her karede GESTURE_HOLD (NONE için olay üretilmez).
     Yeterli çoğunluk yoksa mevcut durum korunur: hızlı geçişlerde titreme olmaz.
+    `confirm_ms`: bazı hareketler (ör. TWO, THREE) çoğunluğu bu kadar süre korumadan aktif
+    olmaz; komşu hareketlerin ara karelerindeki titreme eylem tetiklemez.
     """
 
-    def __init__(self, window: int, min_votes: int) -> None:
+    def __init__(
+        self, window: int, min_votes: int, confirm_ms: dict[str, float] | None = None
+    ) -> None:
         self.history: deque[Gesture] = deque(maxlen=window)
         self.min_votes = min_votes
         self.current = Gesture.NONE
         self.since = 0.0
+        self.confirm = {Gesture(k): v / 1000 for k, v in (confirm_ms or {}).items()}
+        self.pending: Gesture | None = None
+        self.pending_since = 0.0
+
+    def _confirmed(self, top: Gesture, now: float) -> bool:
+        need = self.confirm.get(top, 0.0)
+        if need <= 0:
+            return True
+        if self.pending is not top:
+            self.pending, self.pending_since = top, now
+        return now - self.pending_since >= need
 
     def update(self, raw: Gesture, now: float) -> list[GestureEvent]:
         self.history.append(raw)
         top, votes = Counter(self.history).most_common(1)[0]
         events: list[GestureEvent] = []
-        if votes >= self.min_votes and top is not self.current:
+        leading = votes >= self.min_votes and top is not self.current
+        if not leading:
+            self.pending = None
+        if leading and self._confirmed(top, now):
+            self.pending = None
             if self.current is not Gesture.NONE:
                 events.append(GestureEvent(EventType.END, self.current, now - self.since))
             self.current, self.since = top, now
