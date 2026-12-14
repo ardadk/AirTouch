@@ -36,7 +36,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--gestures",
         nargs="+",
-        default=[g.value for g in Gesture if g.value != "NONE"] + ["NONE"],
+        default=[g.value for g in Gesture if g.value not in ("NONE", "PINCH")] + ["NONE"],
         choices=[g.value for g in Gesture],
     )
     p.add_argument("--seconds", type=float, default=4.0)

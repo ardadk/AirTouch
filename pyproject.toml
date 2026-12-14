@@ -9,7 +9,9 @@ description = "Ten rengi segmentasyonu ile gerçek zamanlı el hareketi kontrol�
 requires-python = ">=3.10"
 dependencies = [
     # OpenCV 5, Haar kaskad sınıflandırıcısını (CascadeClassifier) ana paketten çıkardı.
-    "opencv-python>=4.8,<5",
+    # contrib: mediapipe bu paketi ister; opencv-python ile birlikte kurulursa cv2 çakışır.
+    "opencv-contrib-python>=4.8,<5",
+    "mediapipe>=0.10.30",
     "numpy",
     "pyautogui",
     "pyyaml",

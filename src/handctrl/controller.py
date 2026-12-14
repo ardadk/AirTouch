@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from handctrl.config import ControllerConfig
@@ -19,8 +20,10 @@ def _default_backend() -> Any:
 
 
 class Controller:
-    """Eylemler: move, click_drag, scroll, right_click, none, key:<tuş> (config `actions`).
+    """Eylemler: move, press, click_drag, scroll, right_click, none, key:<tuş> (config `actions`).
 
+    - press: harekete geçişte mouseDown, bitince mouseUp; kısa = tık, hareketli = sürükleme.
+      İmleç `press_slop_px` aşılana dek yerinde tutulur.
     - click_drag: harekete geçişte sol tık; `drag_hold_ms` boyunca tutulursa mouseDown ile
       sürükleme, hareket bitince mouseUp.
     - Tıklamalar yalnızca GESTURE_START'ta ve `click_cooldown_ms` bekleme süresiyle.
@@ -36,6 +39,8 @@ class Controller:
         self.last_click = float("-inf")
         self.hold_start: float | None = None
         self.dragging = False
+        self.last_cursor: Point | None = None
+        self.press_at: Point | None = None  # slop aşılana dek basılan konum
         self.scroll_y: float | None = None
         self.scroll_acc = 0.0
 
@@ -64,7 +69,20 @@ class Controller:
         except failsafe:
             print("FAILSAFE: fare köşede, kontrol kapatıldı.")
             self.dry_run = True
+            if self.dragging:
+                self._force_mouse_up()
             self.dragging = False
+
+    def _force_mouse_up(self) -> None:
+        """FAILSAFE sırasında sol tuş basılı kalmasın.
+
+        Fare köşedeyken pyautogui.mouseUp da istisna atar; FAILSAFE'i kapatmadan tuşu
+        bırakmak için platform katmanı doğrudan çağrılır.
+        """
+        platform = getattr(self.backend, "platformModule", None)
+        if platform is not None:
+            x, y = self.backend.position()
+            platform._mouseUp(x, y, "left")
 
     def _click(self, name: str, now: float, at: Point | None) -> None:
         if (now - self.last_click) * 1000 >= self.cfg.click_cooldown_ms:
@@ -93,6 +111,10 @@ class Controller:
                 if act == "click_drag":
                     self._click("click", now, click_at)
                     self.hold_start = now
+                elif act == "press":
+                    self.press_at = self.last_cursor
+                    self._call("mouseDown")
+                    self.dragging = not self.dry_run
                 elif act == "right_click":
                     self._click("rightClick", now, click_at)
                 elif act == "scroll":
@@ -102,6 +124,10 @@ class Controller:
             elif ev.type is EventType.END:
                 if act == "click_drag":
                     self.hold_start = None
+                    self.release()
+                elif act == "press":
+                    if self.dry_run:
+                        self._call("mouseUp")
                     self.release()
                 elif act == "scroll":
                     self.scroll_y = None
@@ -116,7 +142,12 @@ class Controller:
             self._call("mouseDown")
             self.dragging = True
         if cursor is not None and (act == "move" or self.dragging):
+            if act == "press" and self.press_at is not None:
+                if math.dist(cursor, self.press_at) < self.cfg.press_slop_px:
+                    return
+                self.press_at = None  # sürükleme başladı
             self._call("moveTo", *cursor)
+            self.last_cursor = cursor
         if act == "scroll" and tip_y is not None:
             if self.scroll_y is not None:
                 self.scroll_acc += self.scroll_y - tip_y  # parmak yukarı → yukarı kaydır

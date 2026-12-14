@@ -22,6 +22,7 @@ class Gesture(str, Enum):
     TWO = "TWO"
     THREE = "THREE"
     PALM = "PALM"
+    PINCH = "PINCH"  # başparmak + işaret ucu birleşik; yalnızca landmark modunda
 
 
 class EventType(str, Enum):
@@ -81,3 +82,8 @@ class FrameResult:
     steps: dict[str, np.ndarray] = field(default_factory=dict)
     timings_ms: dict[str, float] = field(default_factory=dict)
     face_boxes: list[Box] = field(default_factory=list)
+    # Yalnızca landmark modunda dolu (klasik hatta None):
+    gesture: Gesture | None = None  # hazır ham etiket
+    landmarks: np.ndarray | None = None  # (21, 2) eklem noktaları, px
+    pointer: tuple[float, float] | None = None  # imleci süren nokta
+    pinch: float | None = None  # çimdik oranı

@@ -122,6 +122,7 @@ class ControllerConfig:
     drag_hold_ms: float
     scroll_step_px: float
     scroll_amount: int
+    press_slop_px: float
     actions: dict[str, str]
 
 
@@ -133,7 +134,24 @@ class VisualizeConfig:
 
 
 @dataclass
+class LandmarkConfig:
+    model_file: str
+    min_detection_confidence: float
+    min_presence_confidence: float
+    min_tracking_confidence: float
+    finger_extended_deg: float
+    pinch_enter: float
+    pinch_exit: float
+    pinch_min_reach: float
+    window: int
+    min_votes: int
+    tracking: TrackingConfig
+    actions: dict[str, str]
+
+
+@dataclass
 class Config:
+    tracker: str
     capture: CaptureConfig
     preprocess: PreprocessConfig
     segmentation: SegmentationConfig
@@ -145,6 +163,7 @@ class Config:
     gestures: GesturesConfig
     tracking: TrackingConfig
     controller: ControllerConfig
+    landmark: LandmarkConfig
     visualize: VisualizeConfig
 
 

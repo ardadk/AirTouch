@@ -16,6 +16,7 @@ from handctrl.contour import find_hand_contour
 from handctrl.controller import CLICK_ACTIONS, Controller
 from handctrl.features import extract_features
 from handctrl.gestures import GestureFilter, classify
+from handctrl.landmarks import LandmarkPipeline
 from handctrl.morphology import clean_mask
 from handctrl.preprocess import apply_roi, preprocess
 from handctrl.segmentation import segment
@@ -101,7 +102,9 @@ def _status_lines(
         f"Hareket: {stable.value}  (ham: {raw.value})",
         f"Kontrol: {'KAPALI (dry-run)' if ctrl.dry_run else 'ACIK'}  [c]",
     ]
-    if f is not None:
+    if result.pinch is not None:
+        lines.append(f"Parmak {f.finger_count}  cimdik {result.pinch:.2f}")
+    elif f is not None:
         lines.append(f"Parmak {f.finger_count}  solidity {f.solidity:.2f}  oran {f.far_ratio:.2f}")
     return lines
 
@@ -111,6 +114,14 @@ def run(
 ) -> int:
     """Etkileşimli uygulama. Tuşlar: q/ESC çıkış, c kontrol, d adımlar, s kaydet, b arka plan."""
     c = cfg.capture
+    landmark = cfg.tracker == "landmark"
+    if landmark:
+        pipeline = LandmarkPipeline(cfg)  # model eksikse kamera açılmadan hata ver
+        cfg.tracking = cfg.landmark.tracking
+        cfg.controller.actions = cfg.landmark.actions
+        window, votes = cfg.landmark.window, cfg.landmark.min_votes
+    else:
+        window, votes = cfg.gestures.window, cfg.gestures.min_votes
     source = FrameSource(c.source, c.width, c.height, c.mirror)
     hist = None
     if calibrate:
@@ -121,8 +132,9 @@ def run(
             return 1
         cfg.segmentation.method = "backproject"
 
-    pipeline = Pipeline(cfg, hist)
-    gfilter = GestureFilter(cfg.gestures.window, cfg.gestures.min_votes)
+    if not landmark:
+        pipeline = Pipeline(cfg, hist)
+    gfilter = GestureFilter(window, votes)
     controller = Controller(cfg.controller)
     tracker = CursorTracker(cfg.tracking, (c.width, c.height), controller.screen_size)
     fps = FPSCounter()
@@ -138,7 +150,7 @@ def run(
                 break
             t0 = time.perf_counter()
             result = pipeline.process(frame)
-            raw = classify(result.features, cfg.gestures)
+            raw = result.gesture if landmark else classify(result.features, cfg.gestures)
             now = time.monotonic()
             events = gfilter.update(raw, now)
             # POINT'ten tıka geçerken parmak kıvrılır ve imleç kayar: tık, el kapanmaya
@@ -152,7 +164,13 @@ def run(
                 click_at = tracker.rewind(now - cfg.tracking.click_rewind_ms / 1000)
             f = result.features
             cursor = None
-            if f is not None:
+            if landmark:
+                # Tek çapa: POINT'te ve çimdikte (sürükleme) aynı boğum izlenir. Ham etiket
+                # kararlı etiketten farklıysa el geçiş hâlindedir, imleç dondurulur.
+                if result.pointer is not None and raw is gfilter.current:
+                    if controller.action_for(raw) in ("move", "press"):
+                        cursor = tracker.update(result.pointer, "tip", now)
+            elif f is not None:
                 if gfilter.current is Gesture.POINT:
                     if raw is Gesture.POINT:  # el başka harekete dönüyorsa imleci dondur
                         cursor = tracker.update(f.fingertip, "tip", now)
@@ -193,5 +211,7 @@ def run(
     finally:
         controller.release()
         source.release()
+        if landmark:
+            pipeline.close()
         cv2.destroyAllWindows()
     return 0

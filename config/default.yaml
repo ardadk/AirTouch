@@ -2,6 +2,11 @@
 # Kodda sihirli sayı yoktur: tüm eşikler ve çekirdek boyutları buradan gelir.
 # Bir eşiği değiştirirken nedenini yanına yorum olarak yazın.
 
+# El bulma yöntemi:
+#   landmark: MediaPipe el modeli (yapay zekâ); günlük kullanım için varsayılan
+#   classic : ten rengi + kontur hattı (dersin konusu, rapor ve evaluate.py bunu kullanır)
+tracker: landmark
+
 capture:
   source: 0            # kamera indeksi veya video/görüntü dosyası yolu
   width: 640
@@ -109,13 +114,49 @@ controller:
   drag_hold_ms: 800           # işletim sistemi çift tık süresinden (~500 ms) uzun
   scroll_step_px: 8           # parmak ucu bu kadar dikey hareket edince bir kaydırma
   scroll_amount: 120          # Windows'ta 120 = bir tekerlek çentiği
-  # Hareket → eylem. Eylemler: move, click_drag, scroll, right_click, none, key:<tuş>
+  # press eylemi: imleç bu kadar ekran pikselinden az oynarsa yerinde tutulur; çimdik
+  # sırasındaki küçük kayma tıkı sürüklemeye çevirmesin.
+  press_slop_px: 15
+  # Hareket → eylem. Eylemler: move, press, click_drag, scroll, right_click, none, key:<tuş>
   actions:
     POINT: move
     FIST: click_drag
     TWO: scroll
     THREE: right_click
     PALM: none
+    NONE: none
+
+landmark:                     # yalnızca tracker: landmark iken
+  model_file: models/hand_landmarker.task
+  min_detection_confidence: 0.6
+  min_presence_confidence: 0.6
+  min_tracking_confidence: 0.6
+  finger_extended_deg: 145    # orta eklem açısı bundan büyükse parmak açık (düz parmak ~175)
+  # Başparmak-işaret ucu uzaklığı / avuç boyu. Giriş < çıkış (histerezis): sürüklerken kopmaz.
+  # 0.35/0.50'den düşürüldü: gevşek duran bir elin fotoğrafı 0.29 ile çimdik sayılıyordu.
+  pinch_enter: 0.25
+  pinch_exit: 0.40
+  pinch_min_reach: 1.1        # yumrukta başparmak işarete değer; işaret kıvrıksa çimdik sayma
+  # Model, ten maskesinden kararlıdır; 5/4 yerine 4/3 oylama tık gecikmesini ~100 ms'ye indirir.
+  window: 4
+  min_votes: 3
+  tracking:
+    # Yüz ve kol sorun olmadığı için karenin ortası kullanılır: iki elle de çalışır ve
+    # 1 kamera pikseli daha az ekran pikseline denk gelir (daha hassas imleç).
+    active_rect: [0.2, 0.25, 0.8, 0.8]
+    min_cutoff: 1.2
+    beta: 0.03
+    d_cutoff: 1.0
+    dead_zone_px: 1.0         # eklem noktaları piksel altı hassas; 3 px gereksiz kabaydı
+    screen_margin_px: 2
+    click_rewind_ms: 0        # imleç çimdikte kaymayan boğumu izler, geri sarma gerekmez
+  actions:
+    POINT: move
+    PINCH: press              # birleştir = bas, ayır = bırak (tık, çift tık ve sürükleme)
+    TWO: scroll
+    THREE: right_click
+    PALM: none
+    FIST: none                # dinlenme pozu; yanlışlıkla tıklamasın
     NONE: none
 
 visualize:

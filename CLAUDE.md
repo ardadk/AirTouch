@@ -10,7 +10,7 @@ Trakya Üniversitesi **Sayısal Görüntü İşleme** dersi dönem projesi. Web 
 
 ### Kesin kurallar
 
-- **Çekirdek boru hattında derin öğrenme yok.** MediaPipe, YOLO, CNN ve hazır el tespit modelleri `src/handctrl/` içinde kullanılmaz. MediaPipe yalnızca `experiments/baseline_mediapipe.py` içinde, karşılaştırma amacıyla ve isteğe bağlı bağımlılık olarak kullanılabilir.
+- **Klasik boru hattında derin öğrenme yok.** Tek istisna `src/handctrl/landmarks.py`: kullanıcının isteğiyle (2026-12-14) eklenen, MediaPipe tabanlı ayrı **landmark modu** (`tracker: landmark`, uygulamanın varsayılanı). Klasik hat (`--tracker classic`) bu modülü kullanmaz; rapor ve `evaluate.py` klasik hattı ölçer.
 - **Her işlem adımı ara çıktı üretebilmeli.** Her modül, maskeyi/görüntüyü döndürür; `--debug` modunda tüm ara adımlar ayrı pencerelerde ya da tek mozaik pencerede gösterilir; `--save-steps` ile `docs/figures/` altına PNG olarak kaydedilir (rapor için).
 - **"Elle yazılmış" sürümler:** Aşağıdaki işlemlerin hem OpenCV hem de kendi NumPy implementasyonu `src/handctrl/manual/` içinde bulunur ve testlerde birbiriyle karşılaştırılır: RGB→YCrCb dönüşümü, ikili erozyon/genişleme, açma/kapama, bağlı bileşen etiketleme, histogram hesaplama. Çalışma zamanında hız için OpenCV sürümü kullanılır; config ile manuel sürüme geçilebilir.
 - **Güvenlik:** Fare/klavye kontrolü varsayılan olarak **kapalıdır** (`dry_run: true`). Kontrol bir kısayol tuşuyla (varsayılan `c`) açılıp kapanır. `pyautogui.FAILSAFE = True` asla kapatılmaz.
@@ -19,7 +19,8 @@ Trakya Üniversitesi **Sayısal Görüntü İşleme** dersi dönem projesi. Web 
 ## 2. Teknoloji
 
 - Python 3.10+
-- `opencv-python`, `numpy`: görüntü işleme
+- `opencv-contrib-python<5`, `numpy`: görüntü işleme (`opencv-python` ile birlikte kurma, cv2 çakışır)
+- `mediapipe`: yalnızca landmark modu; model `models/hand_landmarker.task` (git dışı, bkz. README)
 - `pyautogui`: fare/klavye kontrolü (Windows/macOS/Linux)
 - `pyyaml`: yapılandırma
 - `pytest`, `ruff`: test ve lint
@@ -80,6 +81,7 @@ handctrl/
 │   ├── features.py           # parmak sayısı, parmak ucu, alan/örtü oranı, yönelim
 │   ├── gestures.py           # kural tabanlı sınıflandırıcı + zamansal filtre (durum makinesi)
 │   ├── tracking.py           # imleç yumuşatma (EMA / Kalman), aktif bölge → ekran eşlemesi
+│   ├── landmarks.py          # landmark modu: MediaPipe eklem noktaları → hareket (klasik hattın dışında)
 │   ├── controller.py         # pyautogui eylemleri, dry-run, tıklama debounce
 │   ├── visualize.py          # çizimler, mozaik debug görünümü, adım kaydetme
 │   ├── types.py              # FrameResult, HandFeatures, Gesture vb. dataclass'lar
@@ -240,7 +242,7 @@ Aşamalar sırayla yapılır. **Bir aşama, kabul kriterleri sağlanmadan ve tes
 
 Aşama bitince `[x]` yap ve tarih + bir satır not ekle.
 
-Not: `opencv-python<5` sabit; OpenCV 5 `CascadeClassifier`'ı (Haar) ana paketten çıkardı.
+Not: OpenCV `<5` sabit; OpenCV 5 `CascadeClassifier`'ı (Haar) ana paketten çıkardı.
 Sentetik el üreticisi `src/handctrl/synthetic.py` (testler, evaluate --synthetic, tests/data).
 
 - [x] Aşama 0 — İskelet (2026-12-11: pytest, ruff, --help geçiyor)
@@ -252,5 +254,6 @@ Sentetik el üreticisi `src/handctrl/synthetic.py` (testler, evaluate --syntheti
 - [x] Aşama 6 — Hareket sınıflandırma (2026-12-11: durum makinesi ve titreme bastırma testleri geçti)
 - [ ] Aşama 7 — Bilgisayar kontrolü (2026-12-11: sahte arka uçla tık/sürükle/kaydır/FAILSAFE testleri geçti; gerçek fare canlı bekliyor)
   - 2026-12-11 kullanıcı geri bildirimi (yumrukla tık zor, imleç titriyor): sabit EMA yerine One Euro + lastik bant ölü bölge; POINT'ten çıkarken imleç dondurma ve tıkın 400 ms önceki konuma geri sarılması; one_finger_ratio 1.6, fist_min_solidity 0.80
+  - 2026-12-14 kullanıcı geri bildirimi (klasik mod günlük kullanımda kötü): landmark modu eklendi; çimdik = bas/bırak, imleç işaret kökünü izler. Canlı ayar kullanıcıda bekliyor
 - [x] Aşama 8 — Değerlendirme (2026-12-11: evaluate.py tek komutla tüm grafikleri üretiyor; gerçek veri kaydı kullanıcıda)
 - [ ] Aşama 9 — Rapor ve demo (2026-12-11: README + rapor taslağı; gerçek kamera sonuçları [DOLDURULACAK])
